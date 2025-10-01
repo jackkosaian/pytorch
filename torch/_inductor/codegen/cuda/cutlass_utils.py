@@ -267,7 +267,6 @@ def _gen_ops_cached(arch, version) -> dict[Any, Any]:
     if arch == "100":
         if hasattr(cutlass_generator, "GenerateSM100"):
             cutlass_generator.GenerateSM100(manifest, args.cuda_version)
-        cutlass_generator.GenerateSM90(manifest, args.cuda_version)
     else:
         try:
             func = getattr(cutlass_generator, "GenerateSM" + arch)
@@ -335,7 +334,7 @@ def dtype_match(
             cutlass_dtype == cutlass_library.library.DataType.f32
             or cutlass_dtype == cutlass_library.library.DataType.tf32
         )
-    elif torch_dtype == torch.half:
+    elif torch_dtype == torch.half or torch_dtype == torch.float16:
         return cutlass_dtype == cutlass_library.library.DataType.f16
     elif torch_dtype == torch.bfloat16:
         return cutlass_dtype == cutlass_library.library.DataType.bf16

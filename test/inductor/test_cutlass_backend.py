@@ -47,6 +47,7 @@ from torch.testing._internal.common_cuda import (
     PLATFORM_SUPPORTS_FP8,
     SM80OrLater,
     SM90OrLater,
+    IS_SM100
 )
 from torch.testing._internal.common_utils import (
     IN_RE_WORKER,
@@ -327,6 +328,7 @@ class TestCutlassBackend(TestCase):
                 "max_autotune_gemm_backends": "CUTLASS",
                 "compile_threads": 4,
                 "cuda.cutlass_max_profiling_configs": 4,
+                "cuda.cutlass_op_denylist_regex": "stream_k", # Do not allow stream-K due to floating point rounding error
             }
         ):
             for x_shape in x_shapes:
@@ -881,13 +883,16 @@ class TestCutlassBackend(TestCase):
             a = a.half()
             b = b.half()
 
+        extra_args = {}
+        if not IS_SM100:
+            extra_args["cuda.version"] = "12.2" # required to enable the SM90 Kernels we need
         with config.patch(
             {
                 "max_autotune": True,
                 "autotune_in_subproc": True,
                 "max_autotune_gemm_backends": max_autotune_gemm_backends,
                 "cuda.cutlass_max_profiling_configs": 4,
-                "cuda.version": "12.2",  # required to enable the Kernels we need
+                **extra_args
             }
         ):
             counters["inductor"]["cuda_epilogue_fusion_counter"] = 0
@@ -1075,7 +1080,7 @@ class TestCutlassBackend(TestCase):
                 "max_autotune": True,
                 "autotune_in_subproc": False,
                 "max_autotune_gemm_backends": "CUTLASS",
-                "cuda.cutlass_op_allowlist_regex": "128x256x64.*stream_k_warpspecialized_cooperative_epi_nosmem",
+                "cuda.cutlass_op_allowlist_regex": ".*stream_k.*",
                 "cuda.cutlass_max_profiling_configs": 1,
             }
         ):
@@ -1154,6 +1159,13 @@ class TestCutlassBackend(TestCase):
         a = torch.randn(128, 128).cuda().half()
         b = torch.randn(128, 128).cuda().half().t()
 
+        # Toggle keyword based on arch-specific kernels (e.g., pingpong is
+        # not an option for CUTLASS SM100 kernels)
+        if IS_SM100:
+            keyword = "2sm"
+        else:
+            keyword = "pingpong"
+
         with fresh_cache():
             with config.patch(
                 {
@@ -1161,7 +1173,7 @@ class TestCutlassBackend(TestCase):
                     "max_autotune_gemm_backends": "CUTLASS",
                     "cuda.cutlass_max_profiling_configs": 2,
                     "cuda.cutlass_op_allowlist_regex": "",
-                    "cuda.cutlass_op_denylist_regex": "pingpong",
+                    "cuda.cutlass_op_denylist_regex": keyword,
                 }
             ):
                 with mock.patch(
@@ -1181,8 +1193,8 @@ class TestCutlassBackend(TestCase):
                             choice_info = choice.info_dict()
                             op_conf_name = choice_info.get("op_conf_name", "")
                             assert isinstance(op_conf_name, str)
-                            assert "pingpong" not in op_conf_name, (
-                                "All pingpong Kernels should have been filtered"
+                            assert keyword not in op_conf_name, (
+                                f"All {keyword} Kernels should have been filtered"
                             )
                             cuda_template_count += 1
                     assert cuda_template_count > 0, "No CUDATemplateCaller choices"
@@ -1199,13 +1211,20 @@ class TestCutlassBackend(TestCase):
         a = torch.randn(128, 128).cuda().half()
         b = torch.randn(128, 128).cuda().half().t()
 
+        # Toggle keyword based on arch-specific kernels (e.g., pingpong is
+        # not an option for CUTLASS SM100 kernels)
+        if IS_SM100:
+            keyword = "2sm"
+        else:
+            keyword = "pingpong"
+
         with fresh_cache():
             with config.patch(
                 {
                     "max_autotune": True,
                     "max_autotune_gemm_backends": "CUTLASS",
                     "cuda.cutlass_max_profiling_configs": 2,
-                    "cuda.cutlass_op_allowlist_regex": "pingpong",
+                    "cuda.cutlass_op_allowlist_regex": keyword,
                     "cuda.cutlass_op_denylist_regex": None,
                 }
             ):
@@ -1226,13 +1245,13 @@ class TestCutlassBackend(TestCase):
                             choice_info = choice.info_dict()
                             op_conf_name = choice_info.get("op_conf_name", "")
                             assert isinstance(op_conf_name, str)
-                            assert "pingpong" in op_conf_name, (
-                                "Only pingpong Kernels should have been allowed"
+                            assert keyword in op_conf_name, (
+                                f"Only {keyword} Kernels should have been allowed"
                             )
                             cuda_template_count += 1
                     assert cuda_template_count > 0, "No CUDATemplateCaller choices"
 
-    @unittest.skipIf(not SM90OrLater, "need sm_90")
+    @unittest.skipIf(not SM90OrLater or IS_SM100, "need fastaccum support")
     @mock.patch.dict(os.environ, {"PATH": _get_path_without_sccache()})
     def test_cutlass_backend_fp8_scaled_mm_fast_accum_filtering(
         self,
@@ -1316,7 +1335,8 @@ class TestCutlassBackend(TestCase):
         run_test(True)
         run_test(False)
 
-    @unittest.skipIf(not SM90OrLater, "need sm_90")
+    # TODO: Low alignment SM100 kernel exposure in generator
+    @unittest.skipIf(not SM90OrLater or IS_SM100, "need sm_90")
     @mock.patch.dict(os.environ, {"PATH": _get_path_without_sccache()})
     def test_cutlass_backend_shape_coverage_mm(
         self,
@@ -2240,7 +2260,7 @@ class TestCutlassBackend(TestCase):
             ),
         ),
     )
-    @parametrize("use_fast_accum", (True,))
+    @parametrize("use_fast_accum", (not IS_SM100,))
     @parametrize("use_aoti", (False, True))
     @parametrize("dynamic", (False, True))
     def test_fp8_rowwise_scaling_multiple_linear(

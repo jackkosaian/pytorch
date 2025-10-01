@@ -31,6 +31,7 @@ if try_import_cutlass():
     from cutlass_library import (
         DataType,
         EpilogueScheduleType,
+        KernelScheduleType,
         LayoutType,
         TileDescription,
     )
@@ -103,6 +104,7 @@ non-contiguous layout, received stride: {stride} and shape: {shape}"
         accum_type: DataType,
         output_type: DataType,
         tile_description: TileDescription,
+        kernel_schedule: KernelScheduleType,
         epilogue_schedule: EpilogueScheduleType,
         name_to_buffer: dict[str, Buffer],
         size_hint_fn: Callable[[Union[Expr, int]], int],
@@ -119,15 +121,27 @@ non-contiguous layout, received stride: {stride} and shape: {shape}"
                 visitor.graph, cuda_arch, emit_CD=False
             )
         )
-        collective_epilogue = (
-            python_cutlass.backend.evt.backend.sm90_emitter.CollectiveEpilogue(
-                tile_description,
-                epilogue_schedule,
-                accum_type,
-                output_type,
-                fusion_callbacks,
+
+        if cuda_arch > 90:
+            collective_epilogue = (python_cutlass.backend.evt.backend.sm100_emitter.Sm100CollectiveEpilogue(
+                    tile_description,
+                    kernel_schedule,
+                    epilogue_schedule,
+                    accum_type,
+                    output_type,
+                    fusion_callbacks,
+                )
             )
-        )
+        else:
+            collective_epilogue = (python_cutlass.backend.evt.backend.sm90_emitter.CollectiveEpilogue(
+                    tile_description,
+                    epilogue_schedule,
+                    accum_type,
+                    output_type,
+                    fusion_callbacks,
+                )
+            )
+
         evt_name, evt_code = collective_epilogue.emit()
         evt_args, arg_renames = _render_argument_type(
             epilogue_functor, name_to_buffer, size_hint_fn

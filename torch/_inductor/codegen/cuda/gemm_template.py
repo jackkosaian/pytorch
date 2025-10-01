@@ -68,6 +68,7 @@ PT_EXPORT {{kernel_call_signature}} {
     hw_info.sm_count = cutlass::KernelHardwareInfo::query_device_multiprocessor_count(0);
     CUTLASS_TRACE_HOST("Query result for SM count per device: " << hw_info.sm_count);
   }
+  {{dynamic_cluster}}
   {{instance_type}}::Arguments arguments;
   {{template.render_gemm_arguments(argument_template, epilogue_template, should_swap_xw,
                                     X, W, Bias, Y, alpha, beta, kernel, epilogue_args)}}
@@ -447,7 +448,9 @@ class CUTLASSGemmTemplate(CUTLASSTemplate, ABC):
         )
         self.alpha = alpha
         self.beta = beta
-        self.use_fast_accum = use_fast_accum
+
+        # Fast accum is only supported on SM90
+        self.use_fast_accum = cutlass_utils.get_cuda_arch() == 90 and use_fast_accum
         assert 2 <= len(input_nodes) <= 5
         assert self._are_inputs_layout_compatible(
             [node.get_layout() for node in input_nodes]
@@ -1272,6 +1275,12 @@ class CUTLASSGemmTemplate(CUTLASSTemplate, ABC):
 
         instance_definition, instance_type = self._define_gemm_instance(op, evt_name)
 
+        # TODO: Properly support dynamic cluster shape, perhaps as part of autotuning
+        if op.tile_description.cluster_shape[0] == 0:
+            dynamic_cluster = "  hw_info.cluster_shape = {2, 1, 1};\n  hw_info.cluster_shape_fallback = {2, 1, 1};"
+        else:
+            dynamic_cluster = ""
+
         options = {
             "alpha": self.alpha,
             "beta": self.beta,
@@ -1292,6 +1301,7 @@ class CUTLASSGemmTemplate(CUTLASSTemplate, ABC):
             "test_call_statement": test_call_statement,
             "op_conf_name": op.configuration_name(),
             "epilogue_visitor_tree": evt_code,
+            "dynamic_cluster": dynamic_cluster,
         }
         options.update(dict(zip(extra_names, extra_inputs)))
         res = self._template_from_string(self._get_template()).render(**options)
@@ -1517,6 +1527,7 @@ class CUTLASS3xGemmTemplate(CUTLASSGemmTemplate):
             acc_dtype,
             output_dtype,
             op.tile_description,  # type: ignore[attr-defined]
+            op.kernel_schedule,  # type: ignore[attr-defined]
             op.epilogue_schedule,  # type: ignore[attr-defined]
             {k: name_to_buffer[v] for k, v in var_name_to_buffer_name.items()},  # type: ignore[arg-type,misc]
             V.graph.sizevars.size_hint,
